@@ -3,6 +3,7 @@ import { useAudioRecorder } from './hooks/useAudioRecorder';
 import AudioChunkPlayer from './components/AudioChunkPlayer';
 import AudioWaveform from './components/AudioWaveform';
 import SettingsSlider from './components/SettingsSlider';
+import VolumeHistoryChart from './components/VolumeHistoryChart';
 import { getAllChunks } from './db';
 
 const RecordIcon = () => (
@@ -35,7 +36,17 @@ function App() {
   const [silenceThreshold, setSilenceThreshold] = useState(5); // 0-100 scale
   const [silenceDuration, setSilenceDuration] = useState(2000); // in ms
 
-  const { isRecording, audioChunks, timeDomainData, startRecording, stopRecording, error, totalDuration, clearRecordings } = useAudioRecorder({
+  const { 
+      isRecording, 
+      audioChunks, 
+      timeDomainData, 
+      startRecording, 
+      stopRecording, 
+      error, 
+      totalDuration, 
+      clearRecordings, 
+      volumeHistory 
+  } = useAudioRecorder({
     silenceThreshold,
     silenceDuration,
   });
@@ -129,6 +140,13 @@ function App() {
 
         {audioChunks.length > 0 && (
           <div className="space-y-4">
+            <div className="bg-gray-800/50 backdrop-blur-sm p-6 rounded-2xl shadow-2xl border border-gray-700">
+                <VolumeHistoryChart 
+                    volumeHistory={volumeHistory}
+                    chunks={audioChunks} 
+                    totalDuration={totalDuration} 
+                />
+            </div>
             <div className="flex flex-col sm:flex-row justify-between items-center mt-8 gap-4">
                 <h3 className="text-2xl font-semibold text-white text-center">Recorded Chunks</h3>
                 {!isRecording && (

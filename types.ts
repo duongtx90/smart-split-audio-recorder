@@ -4,3 +4,8 @@ export interface AudioChunk {
   url?: string;
   duration: number; // in seconds
 }
+
+export interface VolumeDataPoint {
+  timestamp: number;
+  volume: number;
+}

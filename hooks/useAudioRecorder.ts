@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import type { AudioChunk } from '../types';
-import { addChunk, clearAllChunks, getAllChunksMeta } from '../db';
+import type { AudioChunk, VolumeDataPoint } from '../types';
+import { addChunk, clearAllData, getAllChunksMeta, saveVolumeHistory, getVolumeHistory } from '../db';
 
 interface UseAudioRecorderProps {
   silenceThreshold: number; // 0-100 from UI slider
@@ -11,9 +11,12 @@ const mapSliderToThreshold = (value: number) => {
   return (value / 100) * 50;
 };
 
+const VOLUME_SAMPLE_INTERVAL = 500; // ms
+
 export const useAudioRecorder = ({ silenceThreshold, silenceDuration }: UseAudioRecorderProps) => {
   const [isRecording, setIsRecording] = useState(false);
   const [audioChunks, setAudioChunks] = useState<Omit<AudioChunk, 'blob' | 'url'>[]>([]);
+  const [volumeHistory, setVolumeHistory] = useState<VolumeDataPoint[]>([]);
   const [timeDomainData, setTimeDomainData] = useState<Uint8Array | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [totalDuration, setTotalDuration] = useState(0);
@@ -30,6 +33,8 @@ export const useAudioRecorder = ({ silenceThreshold, silenceDuration }: UseAudio
   const recordedChunksRef = useRef<Blob[]>([]);
   const chunkStartTimeRef = useRef<number>(0);
   const isRecordingRef = useRef(false);
+  const lastVolumeSampleTimeRef = useRef(0);
+  const localVolumeHistoryRef = useRef<VolumeDataPoint[]>([]);
 
   const settingsRef = useRef({ silenceThreshold, silenceDuration });
 
@@ -37,17 +42,23 @@ export const useAudioRecorder = ({ silenceThreshold, silenceDuration }: UseAudio
     settingsRef.current = { silenceThreshold, silenceDuration };
   }, [silenceThreshold, silenceDuration]);
 
-  // Load existing chunks from DB on initial mount
+  // Load existing data from DB on initial mount
   useEffect(() => {
-    const loadExistingChunks = async () => {
+    const loadExistingData = async () => {
       try {
-        const chunksMeta = await getAllChunksMeta();
+        const [chunksMeta, history] = await Promise.all([getAllChunksMeta(), getVolumeHistory()]);
         setAudioChunks(chunksMeta);
+        setVolumeHistory(history);
+        if (chunksMeta.length > 0) {
+            const lastTimestamp = history.length > 0 ? history[history.length - 1].timestamp : 0;
+            const chunksDuration = chunksMeta.reduce((acc, c) => acc + c.duration, 0);
+            setTotalDuration(Math.ceil(Math.max(lastTimestamp, chunksDuration)));
+        }
       } catch (e) {
-        console.error("Failed to load chunks from DB", e);
+        console.error("Failed to load data from DB", e);
       }
     };
-    loadExistingChunks();
+    loadExistingData();
   }, []);
 
   const cleanup = useCallback(() => {
@@ -101,8 +112,10 @@ export const useAudioRecorder = ({ silenceThreshold, silenceDuration }: UseAudio
   const startRecording = useCallback(async () => {
     setError(null);
     try {
-      await clearAllChunks();
+      await clearAllData();
       setAudioChunks([]);
+      setVolumeHistory([]);
+      localVolumeHistoryRef.current = [];
       
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
@@ -146,6 +159,8 @@ export const useAudioRecorder = ({ silenceThreshold, silenceDuration }: UseAudio
       const freqDataArray = new Uint8Array(freqBufferLength);
       const timeDomainDataArray = new Uint8Array(analyserRef.current.fftSize);
 
+      lastVolumeSampleTimeRef.current = Date.now();
+
       const analyseAudio = () => {
         if (!analyserRef.current || !isRecordingRef.current) {
           if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
@@ -157,6 +172,15 @@ export const useAudioRecorder = ({ silenceThreshold, silenceDuration }: UseAudio
         
         analyserRef.current.getByteTimeDomainData(timeDomainDataArray);
         setTimeDomainData(new Uint8Array(timeDomainDataArray));
+
+        const now = Date.now();
+        if (now - lastVolumeSampleTimeRef.current > VOLUME_SAMPLE_INTERVAL) {
+            const currentTotalDuration = totalDuration + (now - lastVolumeSampleTimeRef.current) / 1000;
+            const newPoint: VolumeDataPoint = { timestamp: currentTotalDuration, volume: average };
+            localVolumeHistoryRef.current.push(newPoint);
+            setVolumeHistory(prev => [...prev, newPoint]);
+            lastVolumeSampleTimeRef.current = now;
+        }
 
         const threshold = mapSliderToThreshold(settingsRef.current.silenceThreshold);
 
@@ -184,11 +208,18 @@ export const useAudioRecorder = ({ silenceThreshold, silenceDuration }: UseAudio
       setError('Microphone access denied. Please allow microphone access in your browser settings.');
       cleanup();
     }
-  }, [cleanup, processAudioChunk]);
+  }, [cleanup, processAudioChunk, totalDuration]);
 
-  const stopRecording = useCallback(() => {
+  const stopRecording = useCallback(async () => {
     isRecordingRef.current = false;
     setIsRecording(false);
+
+    try {
+        await saveVolumeHistory(localVolumeHistoryRef.current);
+    } catch(err) {
+        console.error("Failed to save volume history", err);
+        setError("Could not save recording analysis data.");
+    }
     
     // Final chunk processing
     if (mediaRecorderRef.current?.state === 'recording') {
@@ -204,8 +235,10 @@ export const useAudioRecorder = ({ silenceThreshold, silenceDuration }: UseAudio
   const clearRecordings = useCallback(async () => {
     if (isRecording) return;
     try {
-      await clearAllChunks();
+      await clearAllData();
       setAudioChunks([]);
+      setVolumeHistory([]);
+      localVolumeHistoryRef.current = [];
       setTotalDuration(0);
     } catch(err) {
       console.error("Failed to clear recordings", err);
@@ -213,5 +246,5 @@ export const useAudioRecorder = ({ silenceThreshold, silenceDuration }: UseAudio
     }
   }, [isRecording]);
 
-  return { isRecording, audioChunks, timeDomainData, startRecording, stopRecording, error, totalDuration, clearRecordings };
+  return { isRecording, audioChunks, timeDomainData, startRecording, stopRecording, error, totalDuration, clearRecordings, volumeHistory };
 };
