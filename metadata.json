@@ -1,0 +1,7 @@
+{
+  "name": "Smart Audio Recorder",
+  "description": "A web application that records audio and intelligently splits it into chunks based on periods of silence using the MediaRecorder and Web Audio APIs.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
